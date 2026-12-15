@@ -5,9 +5,8 @@ import { type LoyaltyMember } from "@/lib/data";
 import { getBrowserAccessToken, refreshBrowserSession } from "@/lib/supabase/browser-session";
 import { getSupabaseBrowserClient } from "@/lib/supabase/client";
 import {
-  registerRealtimeChannel,
   subscribeFallbackSync,
-  unregisterRealtimeChannel,
+  subscribeSharedRealtimeChannel,
 } from "@/lib/realtime-sync";
 
 interface UseLoyaltyMembersResult {
@@ -66,36 +65,27 @@ export function useLoyaltyMembers(): UseLoyaltyMembersResult {
 
   useEffect(() => {
     const supabase = getSupabaseBrowserClient();
-    if (supabase) {
-      const channel = supabase
-        .channel("laundrytrack-loyalty")
-        .on("broadcast", { event: "loyalty-sync" }, () => {
-          refetch();
-        })
-        .on(
-          "postgres_changes",
-          {
-            event: "*",
-            schema: "public",
-            table: "loyalty_members",
-          },
-          () => {
-            refetch();
-          },
-        )
-        .subscribe();
+    const unsubscribeFallback = subscribeFallbackSync("laundrytrack-loyalty", "loyalty-sync", refetch);
 
-      registerRealtimeChannel("laundrytrack-loyalty", channel);
-      const unsubscribeFallback = subscribeFallbackSync("laundrytrack-loyalty", "loyalty-sync", refetch);
-
-      return () => {
-        unregisterRealtimeChannel("laundrytrack-loyalty");
-        unsubscribeFallback();
-        void supabase.removeChannel(channel);
-      };
+    if (!supabase) {
+      return unsubscribeFallback;
     }
 
-    return subscribeFallbackSync("laundrytrack-loyalty", "loyalty-sync", refetch);
+    const unsubscribeRealtime = subscribeSharedRealtimeChannel(supabase, "laundrytrack-loyalty", {
+      broadcastEvent: "loyalty-sync",
+      onBroadcast: refetch,
+      postgresFilter: {
+        event: "*",
+        schema: "public",
+        table: "loyalty_members",
+      },
+      onPostgresChange: refetch,
+    });
+
+    return () => {
+      unsubscribeRealtime();
+      unsubscribeFallback();
+    };
   }, [refetch]);
 
   return { members, setMembers, loading, error, refetch };

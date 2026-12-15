@@ -11,9 +11,8 @@ import { getBrowserAccessToken } from "@/lib/supabase/browser-session";
 import { getSupabaseBrowserClient } from "@/lib/supabase/client";
 import {
   broadcastRealtimeEvent,
-  registerRealtimeChannel,
   subscribeFallbackSync,
-  unregisterRealtimeChannel,
+  subscribeSharedRealtimeChannel,
 } from "@/lib/realtime-sync";
 
 interface StaffListResponse {
@@ -89,37 +88,25 @@ export function useStaffAccounts() {
       return undefined;
     }
 
-    const channel = supabase
-      .channel("laundrytrack-staff")
-      .on(
-        "broadcast",
-        { event: "staff-sync" },
-        () => {
-          void refresh();
-        },
-      )
-      .on(
-        "postgres_changes",
-        {
-          event: "*",
-          schema: "public",
-          table: "profiles",
-        },
-        () => {
-          void refresh();
-        },
-      )
-      .subscribe();
-
-    registerRealtimeChannel("laundrytrack-staff", channel);
-    const unsubscribeFallback = subscribeFallbackSync("laundrytrack-staff", "staff-sync", () => {
+    const handleSync = () => {
       void refresh();
+    };
+
+    const unsubscribeRealtime = subscribeSharedRealtimeChannel(supabase, "laundrytrack-staff", {
+      broadcastEvent: "staff-sync",
+      onBroadcast: handleSync,
+      postgresFilter: {
+        event: "*",
+        schema: "public",
+        table: "profiles",
+      },
+      onPostgresChange: handleSync,
     });
+    const unsubscribeFallback = subscribeFallbackSync("laundrytrack-staff", "staff-sync", handleSync);
 
     return () => {
-      unregisterRealtimeChannel("laundrytrack-staff");
+      unsubscribeRealtime();
       unsubscribeFallback();
-      void supabase.removeChannel(channel);
     };
   }, [refresh, supabase]);
 

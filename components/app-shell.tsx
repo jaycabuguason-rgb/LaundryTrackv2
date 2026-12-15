@@ -25,9 +25,8 @@ import { getBrowserAccessToken } from "@/lib/supabase/browser-session";
 import { getSupabaseBrowserClient } from "@/lib/supabase/client";
 import {
   broadcastRealtimeEvent,
-  registerRealtimeChannel,
   subscribeFallbackSync,
-  unregisterRealtimeChannel,
+  subscribeSharedRealtimeChannel,
 } from "@/lib/realtime-sync";
 import { isOnline, subscribeNetworkStatus } from "@/lib/network-status";
 import { useStaffPresence } from "@/hooks/use-staff-presence";
@@ -379,30 +378,24 @@ export default function AppShell({ onSignOut, adminProfile, onProfileUpdate }: A
       return unsubscribeFallback;
     }
 
-    const channel = supabase
-      .channel("laundrytrack-settings-realtime")
-      .on(
-        "broadcast",
-        { event: "settings-sync" },
-        triggerSettingsSync,
-      )
-      .on(
-        "postgres_changes",
-        {
+    const unsubscribeRealtime = subscribeSharedRealtimeChannel(
+      supabase,
+      "laundrytrack-settings-realtime",
+      {
+        broadcastEvent: "settings-sync",
+        onBroadcast: triggerSettingsSync,
+        postgresFilter: {
           event: "*",
           schema: "public",
           table: "settings",
         },
-        triggerSettingsSync,
-      )
-      .subscribe();
-
-    registerRealtimeChannel("laundrytrack-settings-realtime", channel);
+        onPostgresChange: triggerSettingsSync,
+      },
+    );
 
     return () => {
-      unregisterRealtimeChannel("laundrytrack-settings-realtime");
+      unsubscribeRealtime();
       unsubscribeFallback();
-      void supabase.removeChannel(channel);
     };
   }, []);
 
