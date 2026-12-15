@@ -44,6 +44,7 @@ import { getBrowserAccessToken } from "@/lib/supabase/browser-session";
 import { getSupabaseBrowserClient } from "@/lib/supabase/client";
 import { enqueueSettingsMutation } from "@/lib/offline-settings-sync";
 import { isOnline } from "@/lib/network-status";
+import { broadcastRealtimeEvent } from "@/lib/realtime-sync";
 import { toast } from "@/hooks/use-toast";
 
 async function buildAuthHeaders(): Promise<Record<string, string>> {
@@ -273,6 +274,7 @@ function PricingSettings() {
           const data = await response.json().catch(() => ({}));
           throw new Error(data.error || "Failed to sync pricing settings to cloud.");
         }
+        broadcastRealtimeEvent("laundrytrack-settings-realtime", "settings-sync");
       }
     } catch (error) {
       console.warn("Failed to sync payment option toggle to server, enqueuing:", error);
@@ -325,6 +327,7 @@ function PricingSettings() {
           const data = await response.json().catch(() => ({}));
           throw new Error(data.error || "Failed to sync price display mode to cloud.");
         }
+        broadcastRealtimeEvent("laundrytrack-settings-realtime", "settings-sync");
       }
     } catch (error) {
       console.warn("Failed to sync price display mode to server, enqueuing:", error);
@@ -451,6 +454,7 @@ function PricingSettings() {
           const data = await response.json().catch(() => ({}));
           throw new Error(data.error || "Failed to sync pricing settings to cloud.");
         }
+        broadcastRealtimeEvent("laundrytrack-settings-realtime", "settings-sync");
       }
     } catch (error) {
       console.error("Failed to sync settings to database:", error);
@@ -1974,6 +1978,8 @@ function BusinessProfileSettings({ onSave }: { onSave?: (profile: BusinessProfil
             description: `${message} Changes remain saved locally.`,
             variant: "destructive",
           });
+        } else {
+          broadcastRealtimeEvent("laundrytrack-settings-realtime", "settings-sync");
         }
       }
     } catch (error) {
@@ -2488,6 +2494,7 @@ function LoyaltyProgramSettings({ loyaltyEnabled, onLoyaltyEnabledChange }: Loya
           const data = await response.json().catch(() => ({}));
           throw new Error(data.error || "Failed to sync loyalty settings.");
         }
+        broadcastRealtimeEvent("laundrytrack-settings-realtime", "settings-sync");
       }
     } catch (error) {
       console.error("Failed to save loyalty settings toggle to database:", error);
@@ -2527,6 +2534,7 @@ function LoyaltyProgramSettings({ loyaltyEnabled, onLoyaltyEnabledChange }: Loya
           const data = await response.json().catch(() => ({}));
           throw new Error(data.error || "Failed to sync loyalty settings.");
         }
+        broadcastRealtimeEvent("laundrytrack-settings-realtime", "settings-sync");
       }
     } catch (error) {
       console.error("Failed to save loyalty settings to database:", error);

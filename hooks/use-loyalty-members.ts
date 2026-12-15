@@ -1,8 +1,14 @@
 "use client";
 
-import { useState, useEffect } from "react";
+import { useState, useEffect, useCallback } from "react";
 import { type LoyaltyMember } from "@/lib/data";
 import { getBrowserAccessToken, refreshBrowserSession } from "@/lib/supabase/browser-session";
+import { getSupabaseBrowserClient } from "@/lib/supabase/client";
+import {
+  registerRealtimeChannel,
+  subscribeFallbackSync,
+  unregisterRealtimeChannel,
+} from "@/lib/realtime-sync";
 
 interface UseLoyaltyMembersResult {
   members: LoyaltyMember[];
@@ -56,5 +62,41 @@ export function useLoyaltyMembers(): UseLoyaltyMembersResult {
     return () => { cancelled = true; };
   }, [tick]);
 
-  return { members, setMembers, loading, error, refetch: () => setTick((t) => t + 1) };
+  const refetch = useCallback(() => setTick((t) => t + 1), []);
+
+  useEffect(() => {
+    const supabase = getSupabaseBrowserClient();
+    if (supabase) {
+      const channel = supabase
+        .channel("laundrytrack-loyalty")
+        .on("broadcast", { event: "loyalty-sync" }, () => {
+          refetch();
+        })
+        .on(
+          "postgres_changes",
+          {
+            event: "*",
+            schema: "public",
+            table: "loyalty_members",
+          },
+          () => {
+            refetch();
+          },
+        )
+        .subscribe();
+
+      registerRealtimeChannel("laundrytrack-loyalty", channel);
+      const unsubscribeFallback = subscribeFallbackSync("laundrytrack-loyalty", "loyalty-sync", refetch);
+
+      return () => {
+        unregisterRealtimeChannel("laundrytrack-loyalty");
+        unsubscribeFallback();
+        void supabase.removeChannel(channel);
+      };
+    }
+
+    return subscribeFallbackSync("laundrytrack-loyalty", "loyalty-sync", refetch);
+  }, [refetch]);
+
+  return { members, setMembers, loading, error, refetch };
 }

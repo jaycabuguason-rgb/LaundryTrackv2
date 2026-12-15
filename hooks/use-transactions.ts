@@ -36,7 +36,6 @@ function isValidTransactionStatus(value: unknown): value is TransactionStatus {
 }
 
 function normalizeStatus(value: unknown): TransactionStatus {
-  if (value === "Drying") return "Washing";
   return isValidTransactionStatus(value) ? value : "Received";
 }
 
@@ -216,6 +215,8 @@ export function useTransactions() {
   const inFlightCreationsRef = useRef<Map<string, Promise<Transaction>>>(new Map());
   // Buffer of recently created transactions to protect them from momentary stale server GET responses on refresh
   const recentCreationsRef = useRef<Map<string, { tx: Transaction; timestamp: number }>>(new Map());
+  const realtimeChannelRef = useRef<ReturnType<NonNullable<ReturnType<typeof getSupabaseBrowserClient>>["channel"]> | null>(null);
+  const broadcastChannelRef = useRef<BroadcastChannel | null>(null);
 
   const persistTransactions = useCallback(async (next: Transaction[]) => {
     const deduplicated = deduplicateTransactions(next);
@@ -232,6 +233,38 @@ export function useTransactions() {
       void writeCachedTransactions(deduplicated);
       return deduplicated;
     });
+  }, []);
+
+  const applySyncedTransaction = useCallback((mapped: Transaction) => {
+    updateTransactions((current) => {
+      // If this ticket currently has an active in-flight mutation, do not let an older Realtime event overwrite it
+      const pendingEntry = pendingMutationsRef.current.get(mapped.ticketId);
+      const target = pendingEntry ? pendingEntry.optimisticTx : mapped;
+
+      const exists = current.some((t) => t.id === target.id || t.ticketId === target.ticketId);
+      if (exists) {
+        return current.map((t) => (t.id === target.id || t.ticketId === target.ticketId ? target : t));
+      }
+      return [target, ...current];
+    });
+  }, [updateTransactions]);
+
+  const broadcastSync = useCallback((payload: { action: "upsert"; transaction: Transaction } | { action: "delete"; ticketId: string } | { action: "refresh" }) => {
+    const channel = realtimeChannelRef.current as { send?: (msg: unknown) => Promise<unknown> } | null;
+    if (channel && typeof channel.send === "function") {
+      void Promise.resolve(
+        channel.send({
+          type: "broadcast",
+          event: "transaction-sync",
+          payload,
+        }),
+      ).catch(() => undefined);
+    }
+    try {
+      broadcastChannelRef.current?.postMessage(payload);
+    } catch {
+      // Ignore BroadcastChannel postMessage errors
+    }
   }, []);
 
   const hydrateOfflineState = useCallback(async () => {
@@ -446,6 +479,7 @@ export function useTransactions() {
         setSyncStatus("online");
         setLastSyncError(null);
         await refreshRef.current?.();
+        broadcastSync({ action: "refresh" });
       }
     } finally {
       queueSyncInFlightRef.current = false;
@@ -477,13 +511,58 @@ export function useTransactions() {
   }, []);
 
   useEffect(() => {
+    const handleSyncMessage = (rawPayload: unknown) => {
+      const payload = (rawPayload && typeof rawPayload === "object" && "payload" in rawPayload
+        ? (rawPayload as { payload: unknown }).payload
+        : rawPayload) as { action?: string; transaction?: Transaction; ticketId?: string } | null;
+
+      if (!payload || typeof payload !== "object") return;
+      if (payload.action === "upsert" && payload.transaction) {
+        const mapped = mapRealtimeRow(payload.transaction);
+        if (mapped) {
+          applySyncedTransaction(mapped);
+          return;
+        }
+      }
+      if (payload.action === "delete" && payload.ticketId) {
+        const targetTicketId = payload.ticketId;
+        updateTransactions((current) =>
+          current.filter((t) => t.ticketId !== targetTicketId && t.id !== targetTicketId),
+        );
+        return;
+      }
+      if (payload.action === "refresh") {
+        void refreshRef.current?.();
+      }
+    };
+
+    if (typeof BroadcastChannel !== "undefined") {
+      try {
+        const bc = new BroadcastChannel("laundrytrack-transactions");
+        bc.onmessage = (event) => handleSyncMessage(event.data);
+        broadcastChannelRef.current = bc;
+      } catch {
+        // Ignore BroadcastChannel initialization errors
+      }
+    }
+
     const supabase = getSupabaseBrowserClient();
     if (!supabase) {
-      return undefined;
+      return () => {
+        broadcastChannelRef.current?.close();
+        broadcastChannelRef.current = null;
+      };
     }
 
     const channel = supabase
       .channel("laundrytrack-transactions")
+      .on(
+        "broadcast",
+        { event: "transaction-sync" },
+        (msg) => {
+          handleSyncMessage(msg);
+        },
+      )
       .on(
         "postgres_changes",
         {
@@ -497,13 +576,7 @@ export function useTransactions() {
             void refreshRef.current?.();
             return;
           }
-          updateTransactions((current) => {
-            const exists = current.some((t) => t.id === mapped.id || t.ticketId === mapped.ticketId);
-            if (exists) {
-              return current.map((t) => (t.id === mapped.id || t.ticketId === mapped.ticketId ? mapped : t));
-            }
-            return [mapped, ...current];
-          });
+          applySyncedTransaction(mapped);
         },
       )
       .on(
@@ -519,17 +592,7 @@ export function useTransactions() {
             void refreshRef.current?.();
             return;
           }
-          updateTransactions((current) => {
-            // If this ticket currently has an active in-flight mutation, do not let an older Realtime event overwrite it
-            const pendingEntry = pendingMutationsRef.current.get(mapped.ticketId);
-            const target = pendingEntry ? pendingEntry.optimisticTx : mapped;
-
-            const exists = current.some((t) => t.id === target.id || t.ticketId === target.ticketId);
-            if (exists) {
-              return current.map((t) => (t.id === target.id || t.ticketId === target.ticketId ? target : t));
-            }
-            return [target, ...current];
-          });
+          applySyncedTransaction(mapped);
         },
       )
       .on(
@@ -554,12 +617,17 @@ export function useTransactions() {
       )
       .subscribe();
 
+    realtimeChannelRef.current = channel;
+
     return () => {
+      realtimeChannelRef.current = null;
+      broadcastChannelRef.current?.close();
+      broadcastChannelRef.current = null;
       void supabase.removeChannel(channel);
     };
-  }, [updateTransactions]);
+  }, [applySyncedTransaction, updateTransactions]);
 
-  // Window visibility & focus recovery refresh
+  // Window visibility, focus recovery, and periodic multi-device fallback refresh
   useEffect(() => {
     let focusTimeout: ReturnType<typeof setTimeout> | null = null;
     const handleRecheck = () => {
@@ -570,12 +638,19 @@ export function useTransactions() {
       }, 300);
     };
 
+    const pollInterval = setInterval(() => {
+      if (document.visibilityState === "visible" && isOnline()) {
+        void refreshRef.current?.();
+      }
+    }, 30_000);
+
     window.addEventListener("focus", handleRecheck);
     document.addEventListener("visibilitychange", handleRecheck);
     window.addEventListener("laundrytrack:refresh-transactions", handleRecheck);
 
     return () => {
       if (focusTimeout) clearTimeout(focusTimeout);
+      clearInterval(pollInterval);
       window.removeEventListener("focus", handleRecheck);
       document.removeEventListener("visibilitychange", handleRecheck);
       window.removeEventListener("laundrytrack:refresh-transactions", handleRecheck);
@@ -653,6 +728,7 @@ export function useTransactions() {
         const withoutNew = current.filter((t) => t.id !== tx.id && t.ticketId !== tx.ticketId);
         return [tx, ...withoutNew];
       });
+      broadcastSync({ action: "upsert", transaction: tx });
       return tx;
     })();
 
@@ -744,6 +820,7 @@ export function useTransactions() {
           transaction.ticketId === data.transaction.ticketId ? data.transaction : transaction,
         ),
       );
+      broadcastSync({ action: "upsert", transaction: data.transaction });
       return { transaction: data.transaction, loyaltyResult: data.loyaltyResult };
     } catch (err) {
       // Clear pending mutation marker on failure and revert if our version is still active
@@ -778,6 +855,7 @@ export function useTransactions() {
       });
 
       await readJson<{ success: boolean; ticketId: string }>(response);
+      broadcastSync({ action: "delete", ticketId });
     } catch (err) {
       await persistTransactions(originalTransactions);
       throw err;

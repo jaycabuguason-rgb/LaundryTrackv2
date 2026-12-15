@@ -23,6 +23,12 @@ import { toast } from "@/hooks/use-toast";
 import { processSettingsQueue } from "@/lib/offline-settings-sync";
 import { getBrowserAccessToken } from "@/lib/supabase/browser-session";
 import { getSupabaseBrowserClient } from "@/lib/supabase/client";
+import {
+  broadcastRealtimeEvent,
+  registerRealtimeChannel,
+  subscribeFallbackSync,
+  unregisterRealtimeChannel,
+} from "@/lib/realtime-sync";
 import { isOnline, subscribeNetworkStatus } from "@/lib/network-status";
 import { useStaffPresence } from "@/hooks/use-staff-presence";
 
@@ -338,6 +344,7 @@ export default function AppShell({ onSignOut, adminProfile, onProfileUpdate }: A
         }
         return headers;
       });
+      broadcastRealtimeEvent("laundrytrack-settings-realtime", "settings-sync");
     };
 
     if (isOnline()) {
@@ -357,11 +364,28 @@ export default function AppShell({ onSignOut, adminProfile, onProfileUpdate }: A
   }, []);
 
   useEffect(() => {
+    const triggerSettingsSync = () => {
+      void syncServerSettingsToClient().catch(() => false);
+    };
+
+    const unsubscribeFallback = subscribeFallbackSync(
+      "laundrytrack-settings-realtime",
+      "settings-sync",
+      triggerSettingsSync,
+    );
+
     const supabase = getSupabaseBrowserClient();
-    if (!supabase) return;
+    if (!supabase) {
+      return unsubscribeFallback;
+    }
 
     const channel = supabase
       .channel("laundrytrack-settings-realtime")
+      .on(
+        "broadcast",
+        { event: "settings-sync" },
+        triggerSettingsSync,
+      )
       .on(
         "postgres_changes",
         {
@@ -369,13 +393,15 @@ export default function AppShell({ onSignOut, adminProfile, onProfileUpdate }: A
           schema: "public",
           table: "settings",
         },
-        () => {
-          void syncServerSettingsToClient().catch(() => false);
-        }
+        triggerSettingsSync,
       )
       .subscribe();
 
+    registerRealtimeChannel("laundrytrack-settings-realtime", channel);
+
     return () => {
+      unregisterRealtimeChannel("laundrytrack-settings-realtime");
+      unsubscribeFallback();
       void supabase.removeChannel(channel);
     };
   }, []);

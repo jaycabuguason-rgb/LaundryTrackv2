@@ -57,14 +57,14 @@ describe("mapRealtimeRow", () => {
     expect(mapped?.voidReason).toBe("Customer cancelled");
   });
 
-  it("normalizes 'Drying' status to 'Washing'", () => {
+  it("preserves 'Drying' status for Dry & Fold stage", () => {
     const raw = {
       id: "uuid-456",
       ticket_id: "TKT-0100",
       status: "Drying",
     };
     const mapped = mapRealtimeRow(raw);
-    expect(mapped?.status).toBe("Washing");
+    expect(mapped?.status).toBe("Drying");
   });
 
   it("returns null for non-object or empty ids", () => {
@@ -92,6 +92,7 @@ describe("useTransactions Realtime Reconciliation", () => {
         channelCallbacks[key] = callback;
         return mockChannel;
       }),
+      send: vi.fn().mockResolvedValue("ok"),
       subscribe: vi.fn(() => mockChannel),
     };
 
@@ -630,6 +631,64 @@ describe("useTransactions Realtime Reconciliation", () => {
     // Still exactly 1 item, clean reconciliation without duplicate
     expect(result.current.transactions).toHaveLength(1);
     expect(result.current.transactions[0].ticketId).toBe("TKT-0099");
+  });
+
+  it("broadcasts transaction-sync on create/update and applies incoming broadcast from other devices", async () => {
+    const { result } = renderHook(() => useTransactions());
+
+    await act(async () => {});
+
+    // 1. Incoming broadcast from another device inserts transaction immediately
+    const remoteTx = {
+      id: "uuid-remote-1",
+      ticketId: "TKT-0500",
+      customerName: "Remote Device Customer",
+      phone: "09170001111",
+      arrivalDateTime: "2026-12-15 08:00",
+      dropOffDate: "2026-12-15",
+      washType: "Regular",
+      weight: 4,
+      fee: 140,
+      status: "Drying",
+      paymentStatus: "unpaid",
+      addOns: [],
+    };
+
+    act(() => {
+      channelCallbacks["transaction-sync"]?.({
+        payload: { action: "upsert", transaction: remoteTx },
+      });
+    });
+
+    expect(result.current.transactions).toHaveLength(1);
+    expect(result.current.transactions[0].ticketId).toBe("TKT-0500");
+    expect(result.current.transactions[0].status).toBe("Drying");
+
+    // 2. Updating a transaction broadcasts the update to other devices
+    const updatedTx = { ...remoteTx, status: "Ready" };
+    globalThis.fetch = vi.fn().mockResolvedValue({
+      ok: true,
+      text: () => Promise.resolve(JSON.stringify({ transaction: updatedTx })),
+    } as Response);
+
+    await act(async () => {
+      await result.current.updateTransaction("TKT-0500", { status: "Ready" });
+    });
+
+    expect(mockChannel.send).toHaveBeenCalledWith({
+      type: "broadcast",
+      event: "transaction-sync",
+      payload: { action: "upsert", transaction: updatedTx },
+    });
+
+    // 3. Incoming delete broadcast removes the transaction
+    act(() => {
+      channelCallbacks["transaction-sync"]?.({
+        payload: { action: "delete", ticketId: "TKT-0500" },
+      });
+    });
+
+    expect(result.current.transactions).toHaveLength(0);
   });
 });
 

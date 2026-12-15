@@ -9,6 +9,12 @@ import {
   refreshBrowserSession,
 } from "@/lib/supabase/browser-session";
 import { getSupabaseBrowserClient } from "@/lib/supabase/client";
+import {
+  broadcastRealtimeEvent,
+  registerRealtimeChannel,
+  subscribeFallbackSync,
+  unregisterRealtimeChannel,
+} from "@/lib/realtime-sync";
 
 interface AuditLogsResponse {
   auditLogs: AuditLogEntry[];
@@ -200,6 +206,26 @@ export function useAuditLogs() {
     const channel = supabase
       .channel("laundrytrack-audit-logs")
       .on(
+        "broadcast",
+        { event: "audit-sync" },
+        (msg) => {
+          const payload = (msg && typeof msg === "object" && "payload" in msg
+            ? (msg as { payload?: { entry?: unknown } }).payload
+            : msg) as { entry?: unknown } | undefined;
+          const mapped = payload?.entry ? mapRealtimeAuditRow(payload.entry) : null;
+          if (!mapped) {
+            void refreshRef.current?.();
+            return;
+          }
+          setAuditLogs((current) => {
+            if (current.some((item) => item.id === mapped.id)) {
+              return current;
+            }
+            return [mapped, ...current];
+          });
+        },
+      )
+      .on(
         "postgres_changes",
         {
           event: "INSERT",
@@ -277,30 +303,25 @@ export function useAuditLogs() {
       )
       .subscribe();
 
+    registerRealtimeChannel("laundrytrack-audit-logs", channel);
+
     return () => {
+      unregisterRealtimeChannel("laundrytrack-audit-logs");
       void supabase.removeChannel(channel);
     };
   }, [supabase]);
 
-  // Window visibility & focus recovery refresh
+  // Window visibility, focus recovery, BroadcastChannel, and periodic fallback refresh
   useEffect(() => {
-    let focusTimeout: ReturnType<typeof setTimeout> | null = null;
-    const handleRecheck = () => {
-      if (document.visibilityState === "hidden") return;
-      if (focusTimeout) clearTimeout(focusTimeout);
-      focusTimeout = setTimeout(() => {
-        void refreshRef.current?.();
-      }, 300);
-    };
-
-    window.addEventListener("focus", handleRecheck);
-    document.addEventListener("visibilitychange", handleRecheck);
-
-    return () => {
-      if (focusTimeout) clearTimeout(focusTimeout);
-      window.removeEventListener("focus", handleRecheck);
-      document.removeEventListener("visibilitychange", handleRecheck);
-    };
+    return subscribeFallbackSync("laundrytrack-audit-logs", "audit-sync", (rawPayload) => {
+      const payload = rawPayload as { entry?: unknown } | undefined;
+      const mapped = payload?.entry ? mapRealtimeAuditRow(payload.entry) : null;
+      if (mapped) {
+        setAuditLogs((current) => (current.some((item) => item.id === mapped.id) ? current : [mapped, ...current]));
+        return;
+      }
+      void refreshRef.current?.();
+    });
   }, []);
 
   const logVerificationEvent = useCallback(
@@ -360,6 +381,7 @@ export function useAuditLogs() {
               : item
           )
         );
+        broadcastRealtimeEvent("laundrytrack-audit-logs", "audit-sync", { entry: serverEntry });
 
         return serverEntry;
       } catch {

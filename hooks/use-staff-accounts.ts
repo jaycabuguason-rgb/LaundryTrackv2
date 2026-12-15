@@ -9,6 +9,12 @@ import type {
 } from "@/lib/staff-contracts";
 import { getBrowserAccessToken } from "@/lib/supabase/browser-session";
 import { getSupabaseBrowserClient } from "@/lib/supabase/client";
+import {
+  broadcastRealtimeEvent,
+  registerRealtimeChannel,
+  subscribeFallbackSync,
+  unregisterRealtimeChannel,
+} from "@/lib/realtime-sync";
 
 interface StaffListResponse {
   staff: StaffAccountSummary[];
@@ -86,6 +92,13 @@ export function useStaffAccounts() {
     const channel = supabase
       .channel("laundrytrack-staff")
       .on(
+        "broadcast",
+        { event: "staff-sync" },
+        () => {
+          void refresh();
+        },
+      )
+      .on(
         "postgres_changes",
         {
           event: "*",
@@ -98,7 +111,14 @@ export function useStaffAccounts() {
       )
       .subscribe();
 
+    registerRealtimeChannel("laundrytrack-staff", channel);
+    const unsubscribeFallback = subscribeFallbackSync("laundrytrack-staff", "staff-sync", () => {
+      void refresh();
+    });
+
     return () => {
+      unregisterRealtimeChannel("laundrytrack-staff");
+      unsubscribeFallback();
       void supabase.removeChannel(channel);
     };
   }, [refresh, supabase]);
@@ -120,6 +140,7 @@ export function useStaffAccounts() {
 
     const data = await readJson<StaffAccountResponse>(response);
     setStaff((current) => [data.staffAccount, ...current.filter((item) => item.id !== data.staffAccount.id)]);
+    broadcastRealtimeEvent("laundrytrack-staff", "staff-sync");
     return data.staffAccount;
   }, [supabase]);
 
@@ -142,6 +163,7 @@ export function useStaffAccounts() {
     setStaff((current) =>
       current.map((item) => (item.id === data.staffAccount.id ? data.staffAccount : item)),
     );
+    broadcastRealtimeEvent("laundrytrack-staff", "staff-sync");
     return data.staffAccount;
   }, [supabase]);
 
@@ -161,6 +183,7 @@ export function useStaffAccounts() {
     });
 
     await readJson<{ success: true }>(response);
+    broadcastRealtimeEvent("laundrytrack-staff", "staff-sync");
   }, [supabase]);
 
   return {
