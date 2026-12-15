@@ -15,6 +15,7 @@ import {
   RotateCw,
   Search,
   SlidersHorizontal,
+  Wind,
   X,
 } from "lucide-react";
 
@@ -61,7 +62,7 @@ interface ProcessingPageProps {
 
 // ─── Constants ────────────────────────────────────────────────────────────────
 
-export type ProcessingStageId = "Received" | "Washed" | "Ready";
+export type ProcessingStageId = "Received" | "Washed" | "DryAndFold" | "Ready";
 
 interface ProcessingStageConfig {
   id: ProcessingStageId;
@@ -82,9 +83,16 @@ const STAGES: ProcessingStageConfig[] = [
   {
     id: "Washed",
     label: "Washing",
-    statuses: ["Washing", "Drying"],
+    statuses: ["Washing"],
     badgeColor: "bg-blue-100 text-blue-700 border-blue-200 dark:bg-blue-900/30 dark:text-blue-300",
     accent: "border-blue-300 bg-blue-50/50 dark:bg-blue-950/20 dark:border-blue-800",
+  },
+  {
+    id: "DryAndFold",
+    label: "Dry & Fold",
+    statuses: ["Drying"],
+    badgeColor: "bg-amber-100 text-amber-700 border-amber-200 dark:bg-amber-900/30 dark:text-amber-300",
+    accent: "border-amber-300 bg-amber-50/50 dark:bg-amber-950/20 dark:border-amber-800",
   },
   {
     id: "Ready",
@@ -95,13 +103,14 @@ const STAGES: ProcessingStageConfig[] = [
   },
 ];
 
-/** 3 active processing statuses shown in the quick stage workflow */
+/** 4 active processing statuses shown in the quick stage workflow */
 const ALL_STATUS_OPTIONS: {
   status: TransactionStatus;
   label: string;
 }[] = [
   { status: "Received", label: "Received" },
   { status: "Washing",  label: "Washing" },
+  { status: "Drying",   label: "Dry & Fold" },
   { status: "Ready",    label: "Ready" },
 ];
 
@@ -112,6 +121,7 @@ const BULK_STATUS_OPTIONS: {
 }[] = [
   { status: "Received", label: "Received" },
   { status: "Washing",  label: "Washing" },
+  { status: "Drying",   label: "Dry & Fold" },
   { status: "Ready",    label: "Ready" },
 ];
 
@@ -121,7 +131,7 @@ const IRREVERSIBLE_STATUSES: TransactionStatus[] = ["Claimed", "Voided"];
 const STAGE_BADGE_COLORS: Record<TransactionStatus, string> = {
   Received:   "bg-purple-100 text-purple-700 border-purple-200 dark:bg-purple-900/30 dark:text-purple-300",
   Washing:    "bg-blue-100 text-blue-700 border-blue-200 dark:bg-blue-900/30 dark:text-blue-300",
-  Drying:     "bg-blue-100 text-blue-700 border-blue-200 dark:bg-blue-900/30 dark:text-blue-300",
+  Drying:     "bg-amber-100 text-amber-700 border-amber-200 dark:bg-amber-900/30 dark:text-amber-300",
   Ready:      "bg-green-100 text-green-700 border-green-200 dark:bg-green-900/30 dark:text-green-300",
   Claimed:    "bg-gray-100 text-gray-600 border-gray-200 dark:bg-gray-800 dark:text-gray-400",
   Voided:     "bg-red-100 text-red-700 border-red-200 dark:bg-red-900/30 dark:text-red-300",
@@ -130,7 +140,7 @@ const STAGE_BADGE_COLORS: Record<TransactionStatus, string> = {
 const STAGE_CARD_ACCENT: Record<TransactionStatus, string> = {
   Received:   "border-purple-300 bg-purple-50/50 dark:bg-purple-950/20 dark:border-purple-800",
   Washing:    "border-blue-300 bg-blue-50/50 dark:bg-blue-950/20 dark:border-blue-800",
-  Drying:     "border-blue-300 bg-blue-50/50 dark:bg-blue-950/20 dark:border-blue-800",
+  Drying:     "border-amber-300 bg-amber-50/50 dark:bg-amber-950/20 dark:border-amber-800",
   Ready:      "border-green-300 bg-green-50/50 dark:bg-green-950/20 dark:border-green-800",
   Claimed:    "border-gray-300 bg-gray-50/50 dark:bg-gray-900/20 dark:border-gray-700",
   Voided:     "border-red-300 bg-red-50/50 dark:bg-red-950/20 dark:border-red-800",
@@ -194,7 +204,10 @@ function getNextStageAction(status: TransactionStatus): { nextStatus: Transactio
   if (status === "Received") {
     return { nextStatus: "Washing", label: "Start Wash →", shortLabel: "Wash →" };
   }
-  if (status === "Washing" || status === "Drying") {
+  if (status === "Washing") {
+    return { nextStatus: "Drying", label: "Dry & Fold →", shortLabel: "Dry & Fold →" };
+  }
+  if (status === "Drying") {
     return { nextStatus: "Ready", label: "Mark Ready ✓", shortLabel: "Ready ✓" };
   }
   // Ready stage tickets are claimed via Claim Verification page
@@ -291,7 +304,7 @@ export default function ProcessingPage({
     [transactions],
   );
 
-  // Grouped by simplified 3 operational stages
+  // Grouped by 4 operational stages
   const grouped = useMemo(
     () =>
       STAGES.map((s) => ({
@@ -605,6 +618,8 @@ export default function ProcessingPage({
                           ? "bg-purple-600"
                           : stage === "Washed"
                           ? "bg-blue-600"
+                          : stage === "DryAndFold"
+                          ? "bg-amber-500"
                           : "bg-emerald-600",
                         isLongWaiting && "bg-amber-500",
                         hoursInStage >= 24 && "bg-red-500",
@@ -678,7 +693,7 @@ export default function ProcessingPage({
                     <div className="flex items-center justify-between gap-2 pt-1 pl-1 border-t border-border/40">
                       <div className="flex items-center gap-1 text-xs text-muted-foreground font-medium">
                         <StatusIcon className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-                        <span className="truncate">Stage: {txn.status}</span>
+                        <span className="truncate">Stage: {txn.status === "Drying" ? "Dry & Fold" : txn.status}</span>
                       </div>
 
                       <div className="flex items-center gap-1.5">
@@ -840,7 +855,7 @@ export default function ProcessingPage({
                               </DropdownMenuTrigger>
                               <DropdownMenuContent align="end" className="min-w-[200px] rounded-2xl border-border/60 bg-card p-1.5 shadow-xl">
                                 {ALL_STATUS_OPTIONS.map(({ status, label }) => {
-                                  const isCurrent = txn.status === status || (status === "Washing" && txn.status === "Drying");
+                                  const isCurrent = txn.status === status;
                                   const StatusIcon = STATUS_ICONS[status];
                                   return (
                                     <DropdownMenuItem
@@ -991,7 +1006,14 @@ export default function ProcessingPage({
               const isActive = expandedStage === s.id;
               const allItems = grouped.find((g) => g.stage === s.id)?.items ?? [];
               const count = searchLower ? (filteredGrouped.find((g) => g.stage === s.id)?.items ?? []).length : allItems.length;
-              const Icon = s.id === "Received" ? Inbox : s.id === "Washed" ? RotateCw : CheckCircle2;
+              const Icon =
+                s.id === "Received"
+                  ? Inbox
+                  : s.id === "Washed"
+                  ? RotateCw
+                  : s.id === "DryAndFold"
+                  ? Wind
+                  : CheckCircle2;
 
               return (
                 <button
@@ -1061,8 +1083,8 @@ export default function ProcessingPage({
           </Card>
         ) : (
           <div className={cn("space-y-4 transition-opacity duration-300", isRefreshing && "opacity-60")}>
-            {/* Stage cards — 3 operational process stages (Desktop) */}
-            <div className="hidden md:grid grid-cols-1 gap-3 sm:grid-cols-3">
+            {/* Stage cards — 4 operational process stages (Desktop) */}
+            <div className="hidden md:grid grid-cols-1 gap-3 md:grid-cols-4">
               {filteredGrouped.map(({ stage, label, badgeColor, accent, items }) => {
                 const isOpen = expandedStage === stage;
                 const allItems = grouped.find((g) => g.stage === stage)?.items ?? [];
@@ -1175,6 +1197,26 @@ export default function ProcessingPage({
               )}
 
               {expandedStage === "Washed" && (
+                <Button
+                  type="button"
+                  size="sm"
+                  disabled={isBulkUpdating}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    handleBulkStatusSelect("Drying");
+                  }}
+                  className="h-8 gap-1.5 rounded-xl px-2.5 sm:px-3 text-xs font-semibold shadow-xs cursor-pointer"
+                >
+                  {isBulkUpdating ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <Check className="h-3.5 w-3.5" />
+                  )}
+                  Dry & Fold ({selectedTicketIds.size})
+                </Button>
+              )}
+
+              {expandedStage === "DryAndFold" && (
                 <Button
                   type="button"
                   size="sm"
@@ -1399,7 +1441,7 @@ export default function ProcessingPage({
         open={!!sheetTxn}
         onOpenChange={(open) => !open && setSheetTxn(null)}
         ticketId={sheetTxn?.ticketId}
-        currentStatus={sheetTxn?.status === "Drying" ? "Washing" : (sheetTxn?.status ?? "Received")}
+        currentStatus={sheetTxn?.status ?? "Received"}
         options={ALL_STATUS_OPTIONS}
         disabled={Boolean(sheetTxn && updatingTicket === sheetTxn.ticketId)}
         onSelectStatus={async (status) => {

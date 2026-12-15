@@ -106,10 +106,11 @@ describe("ProcessingPage Single-Click Action Buttons", () => {
 
     // Mobile segmented tabs
     const tabs = screen.getAllByRole("tab");
-    expect(tabs.length).toBe(3);
+    expect(tabs.length).toBe(4);
     expect(tabs[0]).toHaveTextContent(/received/i);
     expect(tabs[1]).toHaveTextContent(/washing/i);
-    expect(tabs[2]).toHaveTextContent(/ready/i);
+    expect(tabs[2]).toHaveTextContent(/dry & fold/i);
+    expect(tabs[3]).toHaveTextContent(/ready/i);
 
     // Mobile card fields
     expect(screen.getByText("#TKT-0030")).toBeInTheDocument();
@@ -241,6 +242,37 @@ describe("ProcessingPage Single-Click Action Buttons", () => {
     fireEvent.click(refreshButtons[0]);
 
     expect(onRefresh).toHaveBeenCalledTimes(1);
+  });
+
+  it("advances Washing tickets to Drying (Dry & Fold) and Drying tickets to Ready", async () => {
+    const stageTransactions: Transaction[] = [
+      { ...mockTransactions[0], id: "tx-wash", ticketId: "TKT-0031", status: "Washing" },
+      { ...mockTransactions[0], id: "tx-dry", ticketId: "TKT-0032", status: "Drying" },
+    ];
+    const onUpdateTransaction = vi.fn().mockResolvedValue({
+      transaction: { ...stageTransactions[0], status: "Drying" },
+    });
+
+    render(
+      <ProcessingPage
+        transactions={stageTransactions}
+        onUpdateTransaction={onUpdateTransaction}
+      />
+    );
+
+    // Switch to Washing stage
+    fireEvent.click(screen.getByRole("tab", { name: /washing/i }));
+    const dryAndFoldButtons = screen.getAllByRole("button", { name: /dry & fold →/i });
+    expect(dryAndFoldButtons.length).toBeGreaterThan(0);
+    fireEvent.click(dryAndFoldButtons[0]);
+    expect(onUpdateTransaction).toHaveBeenCalledWith("TKT-0031", { status: "Drying" });
+
+    // Switch to Dry & Fold stage
+    fireEvent.click(screen.getByRole("tab", { name: /dry & fold/i }));
+    const markReadyButtons = screen.getAllByRole("button", { name: /mark ready/i });
+    expect(markReadyButtons.length).toBeGreaterThan(0);
+    fireEvent.click(markReadyButtons[0]);
+    expect(onUpdateTransaction).toHaveBeenCalledWith("TKT-0032", { status: "Ready" });
   });
 });
 
